@@ -4,6 +4,7 @@ package com.papertrader;
 public final class Charges {
     public double brokeragePct = 0.1;   // per order, whichever of pct or cap is lower
     public double brokerageCap = 20;
+    public double brokerageMin = 0;     // Angel One charges at least Rs 5
     public double sttSellPct = 0.025;
     public double txnNsePct = 0.00307;
     public double txnBsePct = 0.00375;  // BSE can differ by scrip group
@@ -13,7 +14,7 @@ public final class Charges {
 
     /** Total charges for one executed order. */
     public double order(boolean buy, double value, boolean bse) {
-        double brokerage = Math.min(brokerageCap, value * brokeragePct / 100);
+        double brokerage = Math.min(brokerageCap, Math.max(brokerageMin, value * brokeragePct / 100));
         double exchange = value * (bse ? txnBsePct : txnNsePct) / 100;
         double sebi = value * sebiPct / 100;
         double gst = (brokerage + exchange + sebi) * gstPct / 100;

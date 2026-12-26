@@ -21,11 +21,14 @@ import java.util.Map;
 import java.util.zip.GZIPInputStream;
 
 /** Read-only Upstox calls (GET only). */
-final class Upstox {
+final class Upstox implements Feed {
     private final String token;
     private final Map<String, Stock> byKey = new HashMap<>();
     private final Map<String, Boolean> isBse = new HashMap<>();
-    final List<Stock> stocks = new ArrayList<>();
+    private final List<Stock> stocks = new ArrayList<>();
+
+    @Override
+    public List<Stock> stocks() { return stocks; }
 
     Upstox(String token) { this.token = token; }
 
@@ -56,7 +59,8 @@ final class Upstox {
     }
 
     /** Find the instrument keys for the watchlist in the exchange's public instrument file. */
-    void load(List<String> symbols) throws Exception {
+    @Override
+    public void load(List<String> symbols) throws Exception {
         Map<String, Stock> wanted = new LinkedHashMap<>();
         for (String s : symbols) wanted.put(s, new Stock(s));
         for (String exchange : new String[]{"NSE", "BSE"}) {
@@ -89,13 +93,15 @@ final class Upstox {
         if (stocks.isEmpty()) throw new Exception("None of the watchlist symbols were found");
     }
 
-    boolean marketOpen() throws Exception {
+    @Override
+    public boolean marketOpen() throws Exception {
         return "NORMAL_OPEN".equals(get("https://api.upstox.com/v2/market/status/NSE")
                 .getJSONObject("data").getString("status"));
     }
 
     /** One call covers up to 500 instruments. */
-    void refresh() throws Exception {
+    @Override
+    public void refresh() throws Exception {
         StringBuilder keys = new StringBuilder();
         for (String k : byKey.keySet()) keys.append(keys.length() == 0 ? "" : ",").append(k);
         JSONObject data = get("https://api.upstox.com/v2/market-quote/quotes?instrument_key="

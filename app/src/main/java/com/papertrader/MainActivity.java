@@ -48,7 +48,8 @@ public class MainActivity extends Activity {
     private TextView badge, pnl, summary, status;
     private Button startButton;
     private final Button[] tabs = new Button[3];
-    private EditText token, watchlist;
+    private EditText token, watchlist, apiKey, clientCode, pin, totp;
+    private boolean angel;
     private final EditText[] numbers = new EditText[9];
 
     // Session state, used only on the UI thread.
@@ -109,9 +110,16 @@ public class MainActivity extends Activity {
     }
 
     private void buildInputs() {
-        token = new EditText(this);
-        token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        token.setText(prefs.getString("token", ""));
+        angel = prefs.getBoolean("angel", true);
+        token = secret(prefs.getString("token", ""));
+        apiKey = secret(prefs.getString("apiKey", ""));
+        clientCode = new EditText(this);
+        clientCode.setSingleLine(true);
+        clientCode.setText(prefs.getString("client", ""));
+        pin = secret("");
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        totp = new EditText(this);
+        totp.setInputType(InputType.TYPE_CLASS_NUMBER);
         watchlist = new EditText(this);
         watchlist.setTextSize(13);
         watchlist.setText(prefs.getString("symbols", SYMBOLS));
@@ -121,6 +129,15 @@ public class MainActivity extends Activity {
             numbers[i].setText(prefs.getString("n" + i, DEFAULTS[i]));
         }
     }
+
+    private EditText secret(String value) {
+        EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setText(value);
+        return field;
+    }
+
+    private static String text(EditText field) { return field.getText().toString().trim(); }
 
     /** Reads and saves the settings; returns null if a value is not usable. */
     private Engine.Settings readSettings() {
@@ -136,6 +153,10 @@ public class MainActivity extends Activity {
             edit.putString("n" + i, text);
         }
         edit.putString("token", token.getText().toString().trim());
+        // The PIN and one-time code are never saved.
+        edit.putBoolean("angel", angel);
+        edit.putString("apiKey", text(apiKey));
+        edit.putString("client", text(clientCode).toUpperCase(Locale.ROOT));
         edit.putString("symbols", watchlist.getText().toString());
         edit.apply();
         if (v[0] <= 0 || v[1] < 1 || v[6] <= 0 || v[7] <= 0) return null;
@@ -188,8 +209,17 @@ public class MainActivity extends Activity {
     }
 
     private void startLive() {
-        if (token.getText().toString().trim().isEmpty()) {
-            status.setText("Paste your Upstox Analytics Token in Settings first.");
+        String problem = null;
+        String client = text(clientCode).toUpperCase(Locale.ROOT);
+        if (!angel) {
+            if (text(token).isEmpty()) problem = "Paste your Upstox Analytics Token in Settings first.";
+        } else if (text(apiKey).isEmpty() || client.isEmpty()) {
+            problem = "Enter your Angel One API key and client code in Settings.";
+        } else if (!AngelOne.signedIn(client) && (text(pin).isEmpty() || text(totp).length() != 6)) {
+            problem = "Enter your PIN and the current 6-digit TOTP in Settings.";
+        }
+        if (problem != null) {
+            status.setText(problem);
             show(2);
             return;
         }
@@ -200,7 +230,11 @@ public class MainActivity extends Activity {
             if (!s.isEmpty()) symbols.add(s);
         }
         if (symbols.size() > 250) symbols = symbols.subList(0, 250);
-        Upstox api = new Upstox(token.getText().toString().trim());
+        Feed api = angel
+                ? new AngelOne(text(apiKey), text(clientCode).toUpperCase(Locale.ROOT), text(pin), text(totp))
+                : new Upstox(text(token));
+        if (angel) engine.charges.brokerageMin = 5;
+        totp.setText("");
         List<String> list = symbols;
         int id = session;
         worker.execute(() -> {
@@ -213,17 +247,17 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void livePoll(int id, Upstox api, int asked) {
+    private void livePoll(int id, Feed api, int asked) {
         if (!running || id != session) return;
         worker.execute(() -> {
             try {
-                boolean open = api.marketOpen();
                 long began = System.currentTimeMillis();
                 api.refresh();
+                boolean open = api.marketOpen();
                 long took = System.currentTimeMillis() - began;
                 // Copy prices here so the screen never reads them while they change.
                 List<Stock> fresh = new ArrayList<>();
-                for (Stock s : api.stocks) {
+                for (Stock s : api.stocks()) {
                     Stock copy = new Stock(s.symbol);
                     copy.nse = s.nse;
                     copy.bse = s.bse;
@@ -234,7 +268,7 @@ public class MainActivity extends Activity {
                     merge(fresh);
                     if (!open) {
                         status.setText("Market is closed. Showing last prices; no trades.");
-                    } else if (took > 3000) {
+                    } else if (took > 6000) {
                         status.setText("Slow network (" + took + " ms): skipped this update.");
                     } else {
                         engine.step(stocks, indiaMinute(), now("HH:mm:ss"));
@@ -347,8 +381,25 @@ public class MainActivity extends Activity {
     }
 
     private void settingsPage() {
-        label(body, "Upstox Analytics Token (read-only, stays on this phone)", 13, GREY, false);
-        add(token);
+        label(body, "Broker for live prices", 13, GREY, false);
+        LinearLayout choice = row(body);
+        Button first = button(choice, "Angel One", v -> { angel = true; fill(); });
+        Button second = button(choice, "Upstox", v -> { angel = false; fill(); });
+        style(angel ? second : first, 0xFFE5E7EB, INK);
+        if (angel) {
+            label(body, "SmartAPI key (saved on this phone)", 13, GREY, false);
+            add(apiKey);
+            label(body, "Client code", 13, GREY, false);
+            add(clientCode);
+            label(body, "PIN (not saved)", 13, GREY, false);
+            add(pin);
+            label(body, "Current 6-digit TOTP (not saved)", 13, GREY, false);
+            add(totp);
+            label(body, "Fill these in, then press Start live. This app only reads prices.", 12, GREY, false);
+        } else {
+            label(body, "Upstox Analytics Token (read-only, stays on this phone)", 13, GREY, false);
+            add(token);
+        }
         for (int i = 0; i < numbers.length; i++) {
             label(body, LABELS[i], 13, GREY, false);
             add(numbers[i]);
